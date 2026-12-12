@@ -3,6 +3,8 @@ name: build-gasket
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
   schedule:
     - cron: "17 4 * * 1"   # Mondays 04:17 UTC: early warning for new Proxmox kernels
@@ -82,8 +84,8 @@ jobs:
           name: gasket-dkms
           path: out/
 
-      - name: Publish release (not on scheduled runs)
-        if: github.event_name != 'schedule'
+      - name: Publish release (push to main or manual runs only)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: build-${{ github.run_number }}
