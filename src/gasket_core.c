@@ -29,6 +29,18 @@
 #include <linux/sched.h>
 #include <linux/version.h>
 
+/*
+ * Kernel 7.1 renamed the zap helpers: zap_vma_ptes() became
+ * zap_special_vma_range(). Same signature, same EXPORT_SYMBOL_GPL, same
+ * behaviour for this call site -- the new one just also accepts
+ * VM_MIXEDMAP vmas, and gasket's are VM_PFNMAP.
+ */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)
+#define gasket_zap_vma_ptes zap_special_vma_range
+#else
+#define gasket_zap_vma_ptes zap_vma_ptes
+#endif
+
 #ifdef GASKET_KERNEL_TRACE_SUPPORT
 #define CREATE_TRACE_POINTS
 #include <trace/events/gasket_mmap.h>
@@ -920,9 +932,9 @@ int gasket_mm_unmap_region(const struct gasket_dev *gasket_dev,
 	 *
 	 * Next multiple of y: ceil_div(x, y) * y
 	 */
-	zap_vma_ptes(vma, vma->vm_start + virt_offset,
-		     DIV_ROUND_UP(mappable_region.length_bytes, PAGE_SIZE) *
-		     PAGE_SIZE);
+	gasket_zap_vma_ptes(vma, vma->vm_start + virt_offset,
+			    DIV_ROUND_UP(mappable_region.length_bytes,
+					 PAGE_SIZE) * PAGE_SIZE);
 	return 0;
 }
 EXPORT_SYMBOL(gasket_mm_unmap_region);
@@ -1373,7 +1385,13 @@ static long gasket_ioctl(struct file *filp, uint cmd, ulong arg)
 /* File operations for all Gasket devices. */
 static const struct file_operations gasket_file_ops = {
 	.owner = THIS_MODULE,
+	/*
+	 * `no_llseek` was removed in kernel 6.12; since then a NULL
+	 * .llseek already means "seeking not supported" (-ESPIPE).
+	 */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0)
 	.llseek = no_llseek,
+#endif
 	.mmap = gasket_mmap,
 	.open = gasket_open,
 	.release = gasket_release,
