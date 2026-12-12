@@ -64,10 +64,22 @@ jobs:
           SRC=$(ls -d /usr/src/gasket-* | head -1)
           VER=${SRC##*/gasket-}
           dkms add -m gasket -v "$VER" || true
+          FAILED=""
           for k in ${{ steps.k.outputs.kvers }}; do
             echo "=== Building gasket/$VER for $k ==="
-            dkms build -m gasket -v "$VER" -k "$k"
+            if dkms build -m gasket -v "$VER" -k "$k"; then
+              echo "RESULT $k: PASS"
+            else
+              echo "RESULT $k: FAIL"
+              echo "--- make.log for $k ---"
+              cat "/var/lib/dkms/gasket/$VER/build/make.log" || true
+              FAILED="$FAILED $k"
+            fi
           done
+          if [ -n "$FAILED" ]; then
+            echo "Failed kernels:$FAILED"
+            exit 1
+          fi
 
       - name: Record provenance and checksums
         run: |
