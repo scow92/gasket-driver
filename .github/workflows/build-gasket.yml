@@ -24,7 +24,8 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates wget gnupg git devscripts debhelper dh-dkms dkms build-essential fakeroot
+            ca-certificates wget gnupg git devscripts debhelper dh-dkms dkms build-essential fakeroot \
+            libdw1t64 pahole
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
