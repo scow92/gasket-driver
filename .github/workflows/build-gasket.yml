@@ -1,0 +1,106 @@
+name: build-gasket
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1"   # Mondays 04:17 UTC: early warning for new Proxmox kernels
+
+permissions:
+  contents: write
+
+env:
+  PINNED_KVERS: "7.0.14-33-pve"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - name: Base tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates wget gnupg git devscripts debhelper dh-dkms dkms build-essential fakeroot \
+            libdw1t64 pahole
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Add Proxmox no-subscription repo
+        run: |
+          wget -qO /etc/apt/trusted.gpg.d/proxmox-release-trixie.gpg \
+            https://enterprise.proxmox.com/debian/proxmox-release-trixie.gpg
+          echo "deb http://download.proxmox.com/debian/pve trixie pve-no-subscription" \
+            > /etc/apt/sources.list.d/pve.list
+          apt-get update
+
+      - name: Pick kernels to test
+        id: k
+        run: |
+          LATEST=$(apt-cache search --names-only '^proxmox-headers-[0-9.]+-[0-9]+-pve$' \
+            | awk '{print $1}' | sed 's/^proxmox-headers-//' | sort -V | tail -1)
+          KVERS=$(echo "$PINNED_KVERS $LATEST" | tr ' ' '\n' | sort -uV | xargs)
+          echo "Testing kernels: $KVERS"
+          echo "kvers=$KVERS" >> "$GITHUB_OUTPUT"
+
+      - name: Install kernel headers
+        run: |
+          for k in ${{ steps.k.outputs.kvers }}; do
+            apt-get install -y --no-install-recommends "proxmox-headers-$k"
+          done
+
+      - name: Build .deb
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          debuild -us -uc -tc -b
+          mkdir -p out
+          mv ../gasket-dkms_*_all.deb out/
+
+      - name: Test-compile against each kernel
+        run: |
+          dpkg --unpack out/gasket-dkms_*_all.deb
+          SRC=$(ls -d /usr/src/gasket-* | head -1)
+          VER=${SRC##*/gasket-}
+          dkms add -m gasket -v "$VER" || true
+          FAILED=""
+          for k in ${{ steps.k.outputs.kvers }}; do
+            echo "=== Building gasket/$VER for $k ==="
+            if dkms build -m gasket -v "$VER" -k "$k"; then
+              echo "RESULT $k: PASS"
+            else
+              echo "RESULT $k: FAIL"
+              echo "--- make.log for $k ---"
+              cat "/var/lib/dkms/gasket/$VER/build/make.log" || true
+              FAILED="$FAILED $k"
+            fi
+          done
+          if [ -n "$FAILED" ]; then
+            echo "Failed kernels:$FAILED"
+            exit 1
+          fi
+
+      - name: Record provenance and checksums
+        run: |
+          cd out
+          sha256sum *.deb > SHA256SUMS
+          {
+            echo "commit: $GITHUB_SHA"
+            echo "kernels tested: ${{ steps.k.outputs.kvers }}"
+            echo "built: $(date -u +%FT%TZ)"
+          } > BUILDINFO.txt
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gasket-dkms
+          path: out/
+
+      - name: Publish release (push to main or manual runs only)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: gasket-dkms build ${{ github.run_number }}
+          files: out/*

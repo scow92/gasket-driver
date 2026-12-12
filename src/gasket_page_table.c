@@ -54,10 +54,28 @@
 #include <linux/vmalloc.h>
 
 #if __has_include(<linux/dma-buf.h>)
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
-MODULE_IMPORT_NS("DMA_BUF");
-#else
+/*
+ * Kernel 6.13 turned symbol namespaces into string literals, so the bare
+ * token no longer compiles.
+ */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 13, 0)
 MODULE_IMPORT_NS(DMA_BUF);
+#else
+MODULE_IMPORT_NS("DMA_BUF");
+#endif
+
+/*
+ * Kernel 6.2 made dma_buf_map_attachment()/dma_buf_unmap_attachment()
+ * require the dma_buf reservation lock to be held by the caller and added
+ * the *_unlocked() variants for callers (like this one) that do not hold
+ * it. Calling the locked variants here trips dma_resv_assert_held().
+ */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
+#define gasket_dma_buf_map_attachment dma_buf_map_attachment_unlocked
+#define gasket_dma_buf_unmap_attachment dma_buf_unmap_attachment_unlocked
+#else
+#define gasket_dma_buf_map_attachment dma_buf_map_attachment
+#define gasket_dma_buf_unmap_attachment dma_buf_unmap_attachment
 #endif
 #endif
 
@@ -1206,7 +1224,7 @@ int gasket_page_table_map_dmabuf(struct gasket_page_table *pg_tbl, int fd,
 		goto out;
 	}
 
-	sgt = dma_buf_map_attachment(attachment, direction);
+	sgt = gasket_dma_buf_map_attachment(attachment, direction);
 	if (IS_ERR(sgt)) {
 		ret = PTR_ERR(sgt);
 		goto out;
@@ -1242,7 +1260,7 @@ out:
 		mutex_unlock(&pg_tbl->mutex);
 
 	if (!IS_ERR_OR_NULL(sgt))
-		dma_buf_unmap_attachment(attachment, sgt, direction);
+		gasket_dma_buf_unmap_attachment(attachment, sgt, direction);
 
 	if (!IS_ERR_OR_NULL(attachment))
 		dma_buf_detach(dmabuf, attachment);
@@ -1262,9 +1280,9 @@ static void gasket_page_table_detach_dmabuf_nolock(struct gasket_page_table *pg_
 
 	list_for_each_entry_safe(mapping, tmp, &pg_tbl->dmabufs, list) {
 		if (!dmabuf || mapping->dmabuf == dmabuf) {
-			dma_buf_unmap_attachment(mapping->attachment,
-						 mapping->sgt,
-						 mapping->direction);
+			gasket_dma_buf_unmap_attachment(mapping->attachment,
+							mapping->sgt,
+							mapping->direction);
 			dma_buf_detach(mapping->dmabuf, mapping->attachment);
 			dma_buf_put(mapping->dmabuf);
 			list_del(&mapping->list);
